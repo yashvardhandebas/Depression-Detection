@@ -1,0 +1,430 @@
+"""
+Refined LSTM Depression Detector UI
+A clean, user-friendly interface for the LSTM depression detection model
+"""
+
+import streamlit as st
+import pandas as pd
+import numpy as np
+import joblib
+import warnings
+warnings.filterwarnings('ignore')
+
+# --- INITIAL SETUP AND STYLING ---
+
+# Try to import TensorFlow
+try:
+    from tensorflow.keras.models import load_model
+    TENSORFLOW_AVAILABLE = True
+except ImportError:
+    TENSORFLOW_AVAILABLE = False
+
+# Simple, clean CSS styling for a professional, health-focused look
+st.markdown("""
+<style>
+    /* Global Container Padding */
+    .stApp {
+        padding-top: 1rem;
+    }
+
+    /* Main Header Styling */
+    .main-header {
+        font-size: 2.8rem;
+        color: #2E86AB; /* Soft Clinical Blue */
+        text-align: center;
+        margin-bottom: 0.5rem;
+        font-weight: 800;
+    }
+    
+    .sub-header {
+        font-size: 1.15rem;
+        color: #555;
+        text-align: center;
+        margin-bottom: 2rem;
+    }
+    
+    /* Result Metric Container */
+    .metric-container {
+        background-color: #E8F4F8; /* Light Blue Background */
+        padding: 1.5rem;
+        border-radius: 12px;
+        border-left: 6px solid #2E86AB;
+        text-align: center;
+        margin: 1.5rem 0;
+        box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+    }
+    
+    /* Warning/Disclaimer Box */
+    .warning-box {
+        background-color: #FEF3C7; /* Soft Yellow Warning */
+        border: 1px solid #FCD34D;
+        border-radius: 8px;
+        padding: 1rem;
+        margin: 1.5rem 0;
+        color: #92400E;
+    }
+    
+    /* Section Headers */
+    .section-header {
+        font-size: 1.4rem;
+        font-weight: 600;
+        color: #2E86AB;
+        padding-bottom: 0.3rem;
+        border-bottom: 2px solid #EEE;
+        margin-top: 1.5rem;
+        margin-bottom: 1rem;
+    }
+    
+    /* Center the button */
+    .stButton > button {
+        height: 3em;
+        font-size: 1.1rem;
+    }
+</style>
+""", unsafe_allow_html=True)
+
+class DummyLSTMModel:
+    """Dummy model for demonstration when the real model is not available"""
+    def predict(self, data):
+        # Generate a semi-random probability based on input hash for consistency
+        np.random.seed(hash(str(data)) % 1000)
+        prob = np.random.uniform(0.15, 0.85)
+        return np.array([[prob]])
+    
+    def predict_proba(self, data):
+        prob = self.predict(data)[0][0]
+        return np.array([[1-prob, prob]])
+
+@st.cache_resource
+def load_data_and_prepare_options(path: str):
+    """Load data and prepare input options for the UI"""
+    try:
+        df = pd.read_csv(path)
+        if 'id' in df.columns:
+            df = df.drop('id', axis=1)
+        
+        # Simple imputation for robustness
+        for col in df.columns:
+            if df[col].isnull().any():
+                if df[col].dtype == 'object':
+                    mode_val = df[col].mode()[0]
+                    df[col].fillna(mode_val, inplace=True)
+                else:
+                    median_val = df[col].median()
+                    df[col].fillna(median_val, inplace=True)
+        
+        return df
+    except FileNotFoundError:
+        return None
+
+@st.cache_resource
+def load_model_and_preprocessors():
+    """Load the trained LSTM model and preprocessing objects"""
+    model_path = 'improved_lstm_model.h5'
+    scaler_path = 'scaler.pkl'
+    encoders_path = 'label_encoders.pkl'
+    
+    try:
+        if TENSORFLOW_AVAILABLE:
+            model = load_model(model_path)
+            st.success("✅ LSTM Model loaded successfully!")
+        else:
+            model = DummyLSTMModel()
+            st.info("🔄 Using demo model (TensorFlow not available)")
+        
+        scaler = joblib.load(scaler_path)
+        label_encoders = joblib.load(encoders_path)
+        
+        # Determine sequence length from the shape expected by the model (or use default 4)
+        sequence_length = 4 # Hardcoded based on training script, but can be loaded dynamically if needed
+        
+        return model, scaler, label_encoders, True, sequence_length
+        
+    except FileNotFoundError:
+        st.warning("⚠️ Model files not found. Using demo model for demonstration.")
+        return DummyLSTMModel(), None, None, False, 4 # Fallback sequence length
+
+def create_input_form(df):
+    """Create the input form with user-friendly controls in two columns"""
+    
+    # Identify feature types
+    categorical_cols = df.select_dtypes(include=['object']).columns.tolist()
+    numerical_cols = df.select_dtypes(include=np.number).columns.tolist()
+    if 'Depression' in numerical_cols:
+        numerical_cols.remove('Depression')
+    
+    # Prepare options for categorical inputs
+    categorical_options = {col: sorted(df[col].dropna().astype(str).unique().tolist()) 
+                           for col in categorical_cols}
+    
+    inputs = {}
+    
+    # --- Input Sections ---
+    
+    # 1. Personal & Risk Factors
+    st.markdown('<div class="section-header">1. Key Risk Factors & Lifestyle</div>', unsafe_allow_html=True)
+    
+    col_a, col_b = st.columns(2)
+    
+    # Filter for high-impact features (only include those that exist in the dataset)
+    potential_risk_factors = ['Have you ever had suicidal thoughts ?', 'Family History of Mental Illness', 'Sleep Duration', 'Dietary Habits', 'Gender', 'Age']
+    risk_factors = [col for col in potential_risk_factors if col in df.columns]
+    
+    for i, col in enumerate(risk_factors):
+        container = col_a if i % 2 == 0 else col_b
+        
+        col_data = df[col]
+        col_min = float(np.floor(col_data.min())) if col in numerical_cols else None
+        col_max = float(np.ceil(col_data.max())) if col in numerical_cols else None
+        col_mean = float(col_data.mean()) if col in numerical_cols else None
+        
+        if col in categorical_cols:
+            default_idx = 0 if categorical_options[col] else 0
+            inputs[col] = container.selectbox(
+                col, 
+                categorical_options[col], 
+                index=default_idx,
+                key=f"cat_{col}",
+            )
+        else:
+             # Numerical inputs (like Age)
+             inputs[col] = container.number_input(col, value=col_mean, min_value=col_min, max_value=col_max, step=1.0)
+    
+    # 2. Academic & Work Stressors
+    st.markdown('<div class="section-header">2. Academic & Stress Assessment</div>', unsafe_allow_html=True)
+    
+    col_c, col_d = st.columns(2)
+    
+    # Filter for academic/stress numerical features (only include those that exist in the dataset)
+    potential_stress_factors = ['Academic Pressure', 'Study Satisfaction', 'Financial Stress', 'Work/Study Hours']
+    stress_factors = [col for col in potential_stress_factors if col in numerical_cols]
+    
+    for i, col in enumerate(stress_factors):
+        container = col_c if i % 2 == 0 else col_d
+        col_data = df[col]
+        col_min = float(col_data.min())
+        col_max = float(col_data.max())
+        col_mean = float(col_data.mean())
+        
+        inputs[col] = container.slider(
+            col,
+            min_value=col_min,
+            max_value=col_max,
+            value=col_mean,
+            step=1.0,
+            key=f"num_{col}",
+        )
+    
+    # 3. Remaining Categorical (Location, Degree, etc.)
+    remaining_cats = [col for col in categorical_cols if col not in risk_factors]
+    if remaining_cats:
+        st.markdown('<div class="section-header">3. Other Contextual Factors</div>', unsafe_allow_html=True)
+        cols_e = st.columns(len(remaining_cats))
+        
+        for i, col in enumerate(remaining_cats):
+            default_idx = 0 if categorical_options[col] else 0
+            inputs[col] = cols_e[i].selectbox(
+                col, 
+                categorical_options[col], 
+                index=default_idx,
+                key=f"cat_{col}",
+            )
+            
+    # Handle remaining numerical columns
+    remaining_numerical = [col for col in numerical_cols if col not in risk_factors and col not in stress_factors]
+    if remaining_numerical:
+        st.markdown('<div class="section-header">4. Additional Numerical Factors</div>', unsafe_allow_html=True)
+        cols_f = st.columns(len(remaining_numerical))
+        
+        for i, col in enumerate(remaining_numerical):
+            col_data = df[col]
+            col_min = float(col_data.min())
+            col_max = float(col_data.max())
+            col_mean = float(col_data.mean())
+            
+            inputs[col] = cols_f[i].slider(
+                col,
+                min_value=col_min,
+                max_value=col_max,
+                value=col_mean,
+                step=1.0,
+                key=f"num_{col}",
+            )
+    
+    # Reconstruct the feature order list to match the model's expected input order
+    feature_order = [c for c in df.columns if c != 'Depression']
+    
+    return inputs, feature_order, categorical_cols, numerical_cols
+
+def preprocess_input(inputs, feature_order, categorical_cols, numerical_cols, label_encoders, scaler, sequence_length):
+    """Preprocess user input for model prediction"""
+    
+    # 1. Create input DataFrame with the exact feature order
+    input_data = {col: inputs[col] for col in feature_order}
+    input_df = pd.DataFrame([input_data], columns=feature_order)
+    
+    # 2. Encode categorical variables
+    for col in categorical_cols:
+        if col in input_df.columns:
+            if label_encoders is not None and col in label_encoders:
+                try:
+                    # Apply transform to convert category string to integer label
+                    # Ensure input value is a string or compatible type for label encoder
+                    input_df[col] = label_encoders[col].transform(input_df[col].astype(str))
+                except ValueError:
+                    st.error(f"Error during encoding for {col}. Check options.")
+                    return None
+            else:
+                # For demo mode: simple integer encoding
+                input_df[col] = hash(str(input_df[col].iloc[0])) % 1000
+    
+    # 3. Scale features
+    # Ensure all columns are present before converting to values and scaling
+    X = input_df[feature_order].values.astype(float)
+    
+    if scaler is not None:
+        scaled_X = scaler.transform(X)
+    else:
+        # Simple normalization for demo mode
+        scaled_X = (X - np.mean(X)) / (np.std(X) + 1e-8)
+    
+    # 4. Create sequence for LSTM
+    sample_sequence = np.tile(scaled_X, (sequence_length, 1))
+    sample_sequence = sample_sequence.reshape(1, sequence_length, -1)
+    
+    return sample_sequence
+
+def display_results(prediction_prob, is_demo=False):
+    """Display prediction results with clean styling"""
+    st.markdown("---")
+    
+    # *** CONVERSION TO PYTHON FLOAT IS DONE HERE ***
+    # Ensure prediction_prob is a standard float for st.progress()
+    prediction_prob = float(prediction_prob) 
+    
+    # Determine prediction label and risk level
+    if prediction_prob >= 0.7:
+        risk_level = "High Risk"
+        emoji = "🔴"
+        risk_color = "#D9534F" # Red
+    elif prediction_prob >= 0.5:
+        risk_level = "Moderate Risk"
+        emoji = "🟡"
+        risk_color = "#F0AD4E" # Orange
+    else:
+        risk_level = "Low Risk"
+        emoji = "🟢"
+        risk_color = "#5CB85C" # Green
+    
+    prediction_label = "DEPRESSED LIKELY" if prediction_prob >= 0.5 else "NOT DEPRESSED LIKELY"
+    
+    # Display results in a metric box
+    st.markdown('<h2 style="text-align: center; color: #333;">Prediction Outcome</h2>', unsafe_allow_html=True)
+    
+    result_col_a, result_col_b = st.columns([1, 1])
+
+    with result_col_a:
+        st.markdown(
+            f"""
+            <div style="background-color: #E8F4F8; padding: 1.5rem; border-radius: 12px; border: 1px solid #C4DAE3; text-align: center; height: 100%;">
+                <p style="font-size: 1rem; color: #555; margin-bottom: 0.5rem;">Predicted Status</p>
+                <h3 style="color: {risk_color}; margin: 0; font-weight: 700;">{emoji} {prediction_label}</h3>
+            </div>
+            """, unsafe_allow_html=True
+        )
+
+    with result_col_b:
+        st.markdown(
+            f"""
+            <div style="background-color: #E8F4F8; padding: 1.5rem; border-radius: 12px; border: 1px solid #C4DAE3; text-align: center; height: 100%;">
+                <p style="font-size: 1rem; color: #555; margin-bottom: 0.5rem;">Assessed Risk Score</p>
+                <h3 style="color: {risk_color}; margin: 0; font-weight: 700;">{prediction_prob*100:.1f}%</h3>
+            </div>
+            """, unsafe_allow_html=True
+        )
+    
+    st.progress(prediction_prob)
+    
+    # Risk Interpretation
+    st.markdown('<div class="warning-box">', unsafe_allow_html=True)
+    st.markdown("**Interpretation and Next Steps:**")
+    
+    if prediction_prob >= 0.5:
+        st.markdown(f"**High/Moderate Risk Detected ({risk_level}).** This result suggests a significant correlation with historical depression data patterns. **Recommendation:** Seek immediate guidance from a certified mental health professional.")
+    else:
+        st.markdown(f"**Low Risk Detected ({risk_level}).** While the likelihood is low based on the provided data, persistent symptoms should always be evaluated by a healthcare provider.")
+    
+    st.markdown('</div>', unsafe_allow_html=True)
+    
+    if is_demo:
+        st.info("⚠️ This result is from a DEMO model. Please run the training script to use the actual LSTM model.")
+
+def main():
+    """Main Streamlit app function"""
+    
+    # Page setup
+    st.set_page_config(
+        page_title="LSTM Depression Detector",
+        page_icon="🧠",
+        layout="centered",
+        initial_sidebar_state="collapsed"
+    )
+    
+    # --- UI Layout ---
+    
+    # Header
+    st.markdown('<h1 class="main-header">🧠 Mental Health Assessment Tool</h1>', unsafe_allow_html=True)
+    st.markdown('<p class="sub-header">Using an optimized LSTM model to assess student depression risk based on lifestyle and academic factors.</p>', unsafe_allow_html=True)
+    
+    # Load data and model
+    df = load_data_and_prepare_options('cleaned_student_depression_dataset.csv')
+    if df is None:
+        st.stop()
+    
+    # The load function now returns sequence_length
+    model, scaler, label_encoders, model_loaded, sequence_length = load_model_and_preprocessors()
+    
+    # Input Form (placed in a centered container for balance)
+    with st.container(border=True):
+        inputs, feature_order, categorical_cols, numerical_cols = create_input_form(df)
+        
+        # Prediction Button (centered below the form)
+        st.markdown("---")
+        col1, col2, col3 = st.columns([1, 2, 1])
+        with col2:
+            submitted = st.button(
+                "🔍 ASSESS DEPRESSION RISK",
+                use_container_width=True,
+                type="primary"
+            )
+
+    # --- Prediction Logic ---
+    if submitted:
+        with st.spinner("Analyzing your profile patterns..."):
+            
+            # Preprocess input
+            processed_input = preprocess_input(
+                inputs, feature_order, categorical_cols, numerical_cols,
+                label_encoders, scaler, sequence_length
+            )
+            
+            if processed_input is not None:
+                # Make prediction
+                # The output is a NumPy array [[prob]], we extract the float32 value
+                prediction_prob = model.predict(processed_input)[0][0] 
+                
+                # Display results
+                # The display_results function now handles the float conversion
+                display_results(prediction_prob, not model_loaded)
+    
+    # Footer
+    st.markdown("---")
+    st.markdown("""
+    <div style="text-align: center; color: #777; font-size: 0.85rem; padding-top: 1rem;">
+        <p>Built for educational research using TensorFlow and Streamlit.</p>
+        <p>If you or someone you know is in crisis, please seek professional help immediately.</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+if __name__ == "__main__":
+    main()
