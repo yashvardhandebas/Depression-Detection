@@ -1,0 +1,148 @@
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+from sklearn.model_selection import train_test_split, GridSearchCV
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.preprocessing import StandardScaler, OneHotEncoder
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.metrics import classification_report, confusion_matrix, accuracy_score, roc_auc_score, f1_score
+import warnings
+
+warnings.filterwarnings('ignore')
+
+# Set style for better visualizations
+plt.style.use('seaborn-v0_8')
+sns.set_palette("husl")
+
+class StudentDepressionDetector:
+    def __init__(self, data_path):
+        self.data_path = data_path
+        self.df = None
+        self.X_train = None
+        self.X_test = None
+        self.y_train = None
+        self.y_test = None
+        self.preprocessor = None
+        self.rf_model = None
+        self.lr_model = None
+
+    def load_and_clean_data(self):
+        """Loads the data and cleans missing values."""
+        print("=" * 60)
+        print("STEP 1: DATA LOADING & CLEANING")
+        print("=" * 60)
+        try:
+            self.df = pd.read_csv(self.data_path)
+            print(f"✅ Successfully loaded 'Student Depression Dataset.csv'. Shape: {self.df.shape}")
+        except FileNotFoundError:
+            print(f"❌ Error: The file '{self.data_path}' was not found.")
+            return None
+
+        # Handle missing values by filling with the mode
+        print("\nHandling missing values...")
+        for col in self.df.columns:
+            if self.df[col].isnull().any():
+                mode_val = self.df[col].mode()[0]
+                self.df[col].fillna(mode_val, inplace=True)
+                print(f"  - Filled nulls in '{col}'")
+        return self.df
+
+    def preprocess_data(self):
+        """Prepares data for modeling with One-Hot Encoding and Scaling."""
+        print("\n" + "=" * 60)
+        print("STEP 2: DATA PREPROCESSING")
+        print("=" * 60)
+        
+        if 'id' in self.df.columns:
+            self.df = self.df.drop('id', axis=1)
+
+        X = self.df.drop('Depression', axis=1)
+        y = self.df['Depression']
+
+        # Differentiate feature types for proper handling
+        categorical_features = X.select_dtypes(include=['object']).columns
+        numerical_features = X.select_dtypes(include=np.number).columns
+        print(f"Identified {len(categorical_features)} categorical and {len(numerical_features)} numerical features.")
+
+        # Create a preprocessor to apply different transformations to different column types
+        self.preprocessor = ColumnTransformer(
+            transformers=[
+                ('num', StandardScaler(), numerical_features),
+                ('cat', OneHotEncoder(handle_unknown='ignore'), categorical_features)
+            ])
+
+        # Split data into training and testing sets
+        self.X_train, self.X_test, self.y_train, self.y_test = train_test_split(
+            X, y, test_size=0.2, random_state=42, stratify=y
+        )
+        print(f"✅ Data split into {len(self.X_train)} training and {len(self.X_test)} test samples.")
+
+    def train_and_tune_models(self):
+        """Trains both models using a pipeline and GridSearchCV for hyperparameter tuning."""
+        print("\n" + "=" * 60)
+        print("STEP 3: MODEL TRAINING & HYPERPARAMETER TUNING")
+        print("=" * 60)
+
+        # --- Random Forest ---
+        rf_pipeline = Pipeline(steps=[('preprocessor', self.preprocessor),
+                                    ('classifier', RandomForestClassifier(random_state=42, class_weight='balanced'))])
+        rf_param_grid = {'classifier__n_estimators': [100, 200], 'classifier__max_depth': [10, 20]}
+        
+        print("\nTuning Random Forest...")
+        rf_grid_search = GridSearchCV(rf_pipeline, rf_param_grid, cv=3, scoring='f1', n_jobs=-1, verbose=1)
+        rf_grid_search.fit(self.X_train, self.y_train)
+        self.rf_model = rf_grid_search.best_estimator_
+        print(f"✅ Best RF F1 Score: {rf_grid_search.best_score_:.4f}")
+
+        # --- Logistic Regression ---
+        lr_pipeline = Pipeline(steps=[('preprocessor', self.preprocessor),
+                                    ('classifier', LogisticRegression(random_state=42, class_weight='balanced', max_iter=1000))])
+        lr_param_grid = {'classifier__C': [0.1, 1, 10], 'classifier__solver': ['liblinear']}
+
+        print("\nTuning Logistic Regression...")
+        lr_grid_search = GridSearchCV(lr_pipeline, lr_param_grid, cv=3, scoring='f1', n_jobs=-1, verbose=1)
+        lr_grid_search.fit(self.X_train, self.y_train)
+        self.lr_model = lr_grid_search.best_estimator_
+        print(f"✅ Best LR F1 Score: {lr_grid_search.best_score_:.4f}")
+
+    def evaluate_models(self):
+        """Evaluates the tuned models on the test set and prints a comparison."""
+        print("\n" + "=" * 60)
+        print("STEP 4: FINAL MODEL EVALUATION")
+        print("=" * 60)
+        
+        # Predictions
+        rf_predictions = self.rf_model.predict(self.X_test)
+        lr_predictions = self.lr_model.predict(self.X_test)
+        
+        results = {
+            'Random Forest': {
+                'Accuracy': accuracy_score(self.y_test, rf_predictions),
+                'F1 Score': f1_score(self.y_test, rf_predictions)
+            },
+            'Logistic Regression': {
+                'Accuracy': accuracy_score(self.y_test, lr_predictions),
+                'F1 Score': f1_score(self.y_test, lr_predictions)
+            }
+        }
+        
+        # Print results table
+        results_df = pd.DataFrame(results).T
+        print(results_df)
+
+        best_model_name = results_df['F1 Score'].idxmax()
+        print(f"\n🏆 Best Model based on F1 Score: **{best_model_name}**")
+
+def main():
+    """Main function to run the complete pipeline."""
+    detector = StudentDepressionDetector('Student Depression Dataset.csv')
+    if detector.load_and_clean_data() is not None:
+        detector.preprocess_data()
+        detector.train_and_tune_models()
+        detector.evaluate_models()
+
+if __name__ == "__main__":
+    main()
